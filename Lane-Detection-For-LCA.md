@@ -132,6 +132,80 @@ while (lines.size() > 300) {
 	cv::HoughLinesP(inputimage, lines, 1, CV_PI / 180, houghThreshold, 10, 5);
 }
 ``` 
-For each Hough lines angle is computed and lines above 70 degree and -70 degree are rejected. This heuristics works for all scenarios such as straight lanes and curved lanes as BEV input image is short range ~20 meters which will have minimal curvature or no curvature lanes.
+For each Hough lines, angle is computed and lines with angle above 70 and -70 degrees are rejected. This heuristics works for all scenarios such as straight lanes and curved lanes as BEV input image is short range ~20 meters which will have minimal curvature or no curvature lanes.
 
- 
+# Lane Grouping and Selection
+
+Based on the computed hough lines and angles, lane line grouping is performed. Grouping works based on the angle and slope of each line points. Distance of 20-pixel Threshold is considered to fall on the same lane candidate. Below image illustrates the grouping, each group is represented in a color.
+
+```
+void LaneDetection::MergeLines()
+```
+Selection of lanes is performed for left and right lane lines. Camera center is initially considered as center coordinates and anything left to center is added to left lane bin and lines to the right from the center is added to right lane bin. For each bin using a 1D Kalman(which acts as a mask in postpickpoints module), points at 30-pixel interval are chosen. These points are fed to polynomial fitting for 1D Kalman correction. 
+
+```
+void LaneDetection::SelectLanes()
+void LaneDetection::PrePickPoints(Point& _inPt1, Point& _inPt2, vector<double> &_1Dcoeff)
+```
+1D polynomial fitted lines for left and right are validated using the distance of lanes from the center. Anything below 3.8meters from the center is considered to be ego lane and other candidates are rejected.
+
+```
+void LaneDetection::CheckForValidSelectLane(vector<double> &Coeffs)
+
+```
+
+Using 1D Kalman prediction, a mask with 30-pixel thickness is generated. Line candidates within this mask are considered as potential lane line candidates. At every 15 pixel interval points within this mask is chosen and used for 2D polynomial fitting.
+
+```
+Mat LaneDetection::PostPickPoints(Point& _inPt1, Point& _inP2, vector<Point> &_Points, vector<double> &coeff)
+
+```
+# Curve Fitting
+
+In order to achieve long-range heading and curvature of lanes, a curve fitting module based on the lane heuristics is applied to high range BEV (typically 40-60 meters). A new homography matrix is calculated based on the initial short-range BEV. Using the slope of Top left and bottom left points a new point with increased vertical axes for top left is calculated. Similarly for top right is also computed. 
+BEV high range image
+
+Below are some heuristics considered and implemented for high-range lane fitting:
+* Assumed 2D polynomial for short range is fluctuating at 20-30 meters, a 1D lane mask is obtained from the 2D polynomial.
+* Lane closest to in-front of the vehicle (dashed lane) is the initial true candidate for curve fitting iteration.
+* Moving ahead by extending the true lane candidate other lane candidates are obtained by computing distance and slope between each possible lines. A tolerance is introduced to distinguish between potential lane candidate and other noises.
+* For dashed lanes, if 3 potential dashed lanes obtained the iteration is succeeded or else if less than only 2 candidates are present, 1D line is given as output to reduce the impact on Kalman filter.
+
+```
+void LaneDetection::CurveFittingIteration(CurveFit *stCurveLt, CurveFit *stCurveRt) 
+void initCurveFit(CurveFit *stCurveLt, CurveFit *stCurveRt, const Mat &newHomography)
+void ProcessCurveFit(LaneDetection *ld, CurveFit *stCurve, int side)
+void GetLanesInfo(LaneDetection *ld, CurveFit *stCurve, int side) 
+void GetTrueLabels(CurveFit *stCurve)
+```
+
+# Lane Change
+ComputeLaneData module calculates the lateral offset distance from the center to left and right lane. 0.4 meters is considered to be the start of lane change event. 1 meter is considered to be the end of lane change event. If there is lane change, Kalman trackers are re-initialized. If there is left lane shift, right lane tracker is initialized to left lane tracker and left lane tracker is cleared and vice versa. 
+
+```
+void ComputeLaneData();
+void LaneDetection::LaneChange()
+
+```
+
+# Kalman Filter
+Curve fitting module outputs 2D polynomials and these coordinates are used for tracking. A Valid detection boolean flag is used for prediction, update and reset of Kalman trackers. When the actual measured lateral offset distance and predicted lateral offset distance are more than a threshold, the prediction is not used and a counter for miss hit count is increased. Kalman trackers are reset for every 10 miss hit count. 
+
+```
+```
+# Outputs to Vehicle 
+Using the checkerboard calibration, pixel to the real world is computed. Kalman predicted output 2D polynomial coordinates are in the pixel form and each coordinate are transformed to meters. A 3D polynomial output in meters is generated by extending the 2D polynomial output. 
+```
+void FitOutput(vector<double> &input2D, vector<double> &output3D, LaneDetection *ld) 
+double getCamCrossRange(Point &_cpt)
+double getCamDownRange(Point &_cpt)
+```
+Currently, the system outputs following parameters,
+* Lateral offset 
+* Heading angle
+* Curvature
+
+Ethernet Communication:
+The outputs are sent to Micro-auto box using socket messaging protocol. Source code for the same is linked below.
+
+
